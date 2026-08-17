@@ -11,6 +11,7 @@ import torch
 
 from vllm.model_executor.layers.attention import Attention
 from vllm.platforms import current_platform
+from vllm.sm86_patches import pn286_fa_layout_revert
 from vllm.utils.torch_utils import (
     canonicalize_singleton_dim_strides,
     is_quantized_kv_cache,
@@ -146,6 +147,10 @@ class FlashAttentionBackend(AttentionBackend):
     ) -> tuple[int, ...]:
         if block_size % 16 != 0:
             raise ValueError("Block size must be a multiple of 16.")
+        if pn286_fa_layout_revert():
+            # PN286: pre-vllm#42095 layout. K and V live in separate halves
+            # instead of being interleaved per block. See vllm/sm86_patches.py.
+            return (2, num_blocks, block_size, num_kv_heads, head_size)
         return (num_blocks, 2, block_size, num_kv_heads, head_size)
 
     @staticmethod
@@ -155,6 +160,28 @@ class FlashAttentionBackend(AttentionBackend):
         # `stride_order` indicates the permutation that gets
         # us from `get_kv_cache_shape` to the actual memory layout we want.
         cache_layout = get_kv_cache_layout()
+        if pn286_fa_layout_revert():
+            # Logical shape is (2, num_blocks, block_size, num_kv_heads,
+            # head_size) — one index shifted right versus the stock layout, so
+            # the permutations below cannot be reused as-is.
+            if include_num_layers_dimension:
+                # The layer-dim variant is only reached from the KV-connector
+                # and offloading paths, and PN286 has no validated permutation
+                # for it. Refuse instead of guessing: a wrong permutation here
+                # does not raise, it silently reads the wrong KV.
+                raise NotImplementedError(
+                    "VLLM_SM86_PN286 reverts the FlashAttention KV cache "
+                    "layout and does not implement the num_layers-dimension "
+                    "stride order used by KV-connector / offloading. "
+                    "Set VLLM_SM86_PN286=0 to use those paths."
+                )
+            if cache_layout == "NHD":
+                # Physical == logical.
+                return (0, 1, 2, 3, 4)
+            elif cache_layout == "HND":
+                # -> (2, num_blocks, num_kv_heads, block_size, head_size)
+                return (0, 1, 3, 2, 4)
+            raise ValueError(f"Unknown cache layout format {cache_layout}.")
         if cache_layout == "NHD" and include_num_layers_dimension:
             # (num_blocks, num_layers, 2, block_size, num_kv_heads, head_size)
             return (1, 0, 2, 3, 4, 5)
@@ -730,8 +757,9 @@ class FlashAttentionImpl(AttentionImpl):
                 layer,
             )
 
-        # For decoder and cross-attention, use KV cache as before
-        key_cache, value_cache = kv_cache.unbind(1)
+        # For decoder and cross-attention, use KV cache as before.
+        # Split dim tracks the layout chosen in get_kv_cache_shape (PN286).
+        key_cache, value_cache = kv_cache.unbind(0 if pn286_fa_layout_revert() else 1)
         # Fix degenerate strides on size-1 dims (e.g. num_kv_heads=1 with TP).
         # FA3/4 on H100+ uses TMA, which requires ≥16-byte stride alignment.
         # See vllm.utils.torch_utils.canonicalize_singleton_dim_strides.
@@ -862,7 +890,8 @@ class FlashAttentionImpl(AttentionImpl):
 
         # Scatter write into the KV cache using slot_mapping indices.
         # No TMA kernel is invoked here, so stride canonicalization is not needed.
-        key_cache, value_cache = kv_cache.unbind(1)
+        # Split dim tracks the layout chosen in get_kv_cache_shape (PN286).
+        key_cache, value_cache = kv_cache.unbind(0 if pn286_fa_layout_revert() else 1)
 
         # Reshape the input keys and values and store them in the cache.
         # Skip this if sharing KV cache with an earlier attention layer.

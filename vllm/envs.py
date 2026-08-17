@@ -214,6 +214,7 @@ if TYPE_CHECKING:
     VLLM_MOE_DP_CHUNK_SIZE: int = 256
     VLLM_ENABLE_MOE_DP_CHUNK: bool = False
     VLLM_SM70_FLASH_ATTN_V100: bool = True
+    VLLM_SM86_PN286: bool = True
     VLLM_SM70_PROFILE_TRACE: bool = False
     VLLM_SM70_DECODE_EVENT_TRACE: bool = False
     VLLM_SM70_DECODE_EVENT_TRACE_THRESHOLD_MS: float = 1.0
@@ -1878,6 +1879,11 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_SM70_FLASH_ATTN_V100": lambda: bool(
         int(os.getenv("VLLM_SM70_FLASH_ATTN_V100", "1"))
     ),
+    # PN286 — revert the vllm#42095 FlashAttention KV cache layout on SM 8.6.
+    # Default-on to match the reported measurement, and inert elsewhere: the
+    # gate in vllm/sm86_patches.py also requires compute capability 8.6, so
+    # this flag does nothing on V100 or Hopper. Set to 0 for an A/B.
+    "VLLM_SM86_PN286": lambda: bool(int(os.getenv("VLLM_SM86_PN286", "1"))),
     "VLLM_SM70_PROFILE_TRACE": lambda: bool(
         int(os.getenv("VLLM_SM70_PROFILE_TRACE", "0"))
         or int(os.getenv("VLLM_SM70_DECODE_TILE_PROFILE", "0"))
