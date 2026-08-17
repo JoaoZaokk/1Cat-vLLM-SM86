@@ -28,6 +28,17 @@ logger = init_logger(__name__)
 
 
 @functools.cache
+def sm86_enabled() -> bool:
+    """Master switch for every gate in this module.
+
+    ``VLLM_SM86_ENABLE=0`` makes the fork behave exactly like stock 1Cat, which
+    is what makes an A/B trustworthy once more than one gate exists: otherwise
+    "off" means "off for the flag I remembered to unset".
+    """
+    return envs.VLLM_SM86_ENABLE
+
+
+@functools.cache
 def is_sm86() -> bool:
     """True on compute capability 8.6 exactly.
 
@@ -60,6 +71,8 @@ def pn286_fa_layout_revert() -> bool:
 
     Off with ``VLLM_SM86_PN286=0``.
     """
+    if not sm86_enabled():
+        return False
     if not envs.VLLM_SM86_PN286:
         return False
     if not is_sm86():

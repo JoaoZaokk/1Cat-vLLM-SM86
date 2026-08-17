@@ -214,6 +214,7 @@ if TYPE_CHECKING:
     VLLM_MOE_DP_CHUNK_SIZE: int = 256
     VLLM_ENABLE_MOE_DP_CHUNK: bool = False
     VLLM_SM70_FLASH_ATTN_V100: bool = True
+    VLLM_SM86_ENABLE: bool = True
     VLLM_SM86_PN286: bool = True
     VLLM_SM70_PROFILE_TRACE: bool = False
     VLLM_SM70_DECODE_EVENT_TRACE: bool = False
@@ -1879,6 +1880,10 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_SM70_FLASH_ATTN_V100": lambda: bool(
         int(os.getenv("VLLM_SM70_FLASH_ATTN_V100", "1"))
     ),
+    # Master switch for every SM 8.6 gate. VLLM_SM86_ENABLE=0 makes this fork
+    # behave as stock 1Cat regardless of the per-patch flags below, which is
+    # what keeps an A/B honest once several gates exist.
+    "VLLM_SM86_ENABLE": lambda: bool(int(os.getenv("VLLM_SM86_ENABLE", "1"))),
     # PN286 — revert the vllm#42095 FlashAttention KV cache layout on SM 8.6.
     # Default-on to match the reported measurement, and inert elsewhere: the
     # gate in vllm/sm86_patches.py also requires compute capability 8.6, so
